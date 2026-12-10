@@ -1,5 +1,5 @@
 // Offline cache. Bump VERSION when files change so phones pick up the update.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/devices.js', 'js/workout.js',
   'js/fit.js', 'js/store.js', 'icons/icon-192.png', 'icons/icon-512.png'];
 

@@ -60,6 +60,13 @@ function drawProfile(canvas, steps, opts = {}) {
     opts.trace.forEach((p, i) => i ? c.lineTo(x(i), y(p)) : c.moveTo(x(i), y(p)));
     c.stroke();
   }
+  if (opts.hr?.some(v => v)) {
+    const yh = v => H - (Math.min(Math.max(v, 60), 200) - 60) / 140 * (H - 4);
+    c.strokeStyle = '#ff4d6d'; c.lineWidth = 1.5; c.beginPath();
+    let started = false;
+    opts.hr.forEach((v, i) => { if (!v) { started = false; return; } started ? c.lineTo(x(i), yh(v)) : c.moveTo(x(i), yh(v)); started = true; });
+    c.stroke();
+  }
   if (opts.pos != null) {
     c.fillStyle = '#fff'; c.fillRect(Math.min(x(opts.pos), W - 2), 0, 2, H);
   }
@@ -381,16 +388,49 @@ window.addEventListener('beforeunload', e => { if (ride) { saveRide(false); e.pr
 
 // ---------- history / summary ----------
 async function renderHistory() {
-  const all = await rides.list();
+  const all = (await rides.list()).filter(r => r.summary);
   const el = $('#ride-list');
-  if (!all.length) { el.innerHTML = '<p class="empty">Ingen ture endnu.</p>'; return; }
-  el.innerHTML = all.map(r => {
-    const s = r.summary || {};
-    const d = new Date(r.start);
-    return `<button class="item" data-ride="${esc(r.id)}"><b>${esc(r.name)}</b>
-      <span class="meta">${fmtTime(s.secs || r.samples.length)}</span>
-      <span class="meta" style="grid-column:1/-1">${d.toLocaleDateString('da-DK', { weekday: 'short', day: 'numeric', month: 'short' })} · ${Math.round(s.avgPower || 0)} W gns · ${s.avgHr ? Math.round(s.avgHr) + ' puls' : 'ingen puls'}</span></button>`;
+  if (!all.length) { el.innerHTML = '<p class="empty">Ingen ture endnu. Når du stopper en tur, lander den her.</p>'; return; }
+  const n = v => v != null && v > 0 ? Math.round(v) : '–';
+  const day = 86400000, now = Date.now();
+  const totals = days => {
+    const rs = all.filter(r => r.start > now - days * day);
+    return {
+      count: rs.length, secs: rs.reduce((a, r) => a + r.summary.secs, 0),
+      tss: rs.reduce((a, r) => a + (r.summary.tss || 0), 0), kj: rs.reduce((a, r) => a + (r.summary.kj || 0), 0),
+    };
+  };
+  const box = (title, t) => `<div class="tot"><div class="k">${title}</div>
+    <div class="v">${t.count} ${t.count === 1 ? 'tur' : 'ture'}</div>
+    <div class="muted">${fmtTime(t.secs)} · ${Math.round(t.tss)} TSS · ${Math.round(t.kj)} kJ</div></div>`;
+
+  // Training time per week, last 8 weeks (weeks start Monday).
+  const monday = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return x.getTime(); };
+  const thisWeek = monday(now);
+  const weeks = Array.from({ length: 8 }, (_, i) => {
+    const from = new Date(thisWeek); from.setDate(from.getDate() - (7 - i) * 7);
+    const f = from.getTime(), to = new Date(from); to.setDate(to.getDate() + 7);
+    const rs = all.filter(r => r.start >= f && r.start < to.getTime());
+    return { from, secs: rs.reduce((a, r) => a + r.summary.secs, 0), tss: rs.reduce((a, r) => a + (r.summary.tss || 0), 0) };
+  });
+  const maxS = Math.max(...weeks.map(w => w.secs), 1);
+  const weekHtml = `<div class="card weeks"><div class="k">Træningstid pr. uge</div><div class="wbars">${weeks.map(w =>
+    `<div class="wb"><span class="wv">${w.secs ? Math.round(w.secs / 60) + 'm' : ''}</span><i style="height:${Math.max(2, w.secs / maxS * 100)}%"></i>
+     <span class="wl">${w.from.getDate()}/${w.from.getMonth() + 1}</span></div>`).join('')}</div></div>`;
+
+  let month = '';
+  const rows = all.map(r => {
+    const s = r.summary, d = new Date(r.start);
+    const m = d.toLocaleDateString('da-DK', { month: 'long', year: 'numeric' });
+    const head = m !== month ? `<h2 class="month">${m}</h2>` : '';
+    month = m;
+    return head + `<button class="item ride" data-ride="${esc(r.id)}">
+      <b>${esc(r.name)}</b><span class="meta">${fmtTime(s.secs)}</span>
+      <span class="meta when">${d.toLocaleDateString('da-DK', { weekday: 'short', day: 'numeric', month: 'short' })} kl. ${d.toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' })}</span>
+      <span class="nums"><span><b>${n(s.avgPower)}</b> W</span><span><b>${n(s.np)}</b> NP</span><span><b>${n(s.tss)}</b> TSS</span><span class="hrc"><b>${n(s.avgHr)}</b> puls</span><span><b>${n(s.avgCad)}</b> rpm</span></span>
+    </button>`;
   }).join('');
+  el.innerHTML = `<div class="tots">${box('Sidste 7 dage', totals(7))}${box('Sidste 30 dage', totals(30))}</div>${weekHtml}${rows}`;
 }
 
 function openSummary(r) {
@@ -409,7 +449,7 @@ function openSummary(r) {
   $('#s-share').hidden = !navigator.canShare;
   show('summary');
   const steps = r.free || !r.steps.length ? [{ dur: s.secs, unit: 'w', from: 0, to: 0 }] : r.steps;
-  drawProfile($('#s-chart'), steps, { trace: r.samples.map(x => x.power) });
+  drawProfile($('#s-chart'), steps, { trace: r.samples.map(x => x.power), hr: r.samples.map(x => x.hr) });
 }
 
 function fitFile(r) {
