@@ -4,7 +4,57 @@
 const FTMS = 0x1826;
 const BIKE_DATA = 0x2ad2;
 const CONTROL_POINT = 0x2ad9;
-const FEATURE = 0x2acc;
+const CPS = 0x1818;           // Cycling Power service (read-only fallback)
+const CPS_MEASURE = 0x2a63;
+const FEC = '6e40fec1-b5a3-f393-e0a9-e50e24dcca9e';     // Tacx FE-C over Bluetooth
+const FEC_RX = '6e40fec2-b5a3-f393-e0a9-e50e24dcca9e';  // notifications from trainer
+const FEC_TX = '6e40fec3-b5a3-f393-e0a9-e50e24dcca9e';  // writes to trainer
+const TRAINER_SERVICES = [FTMS, CPS, FEC, 'device_information'];
+
+// FE-C message from Tacx (A4 len 4E chan page[8] checksum). Exported for tests.
+export function parseFecMessage(dv) {
+  if (dv.byteLength < 13 || dv.getUint8(0) !== 0xa4) return null;
+  const p = o => dv.getUint8(4 + o);
+  const page = p(0);
+  if (page === 0x10) {                                   // general FE data
+    const speed = (p(4) | (p(5) << 8)) * 0.0036;          // 0.001 m/s -> km/h
+    const out = { speed: Math.round(speed * 100) / 100 };
+    if (p(6) !== 0xff && p(6) > 0) out.hr = p(6);
+    return out;
+  }
+  if (page === 0x19) {                                   // trainer data
+    const out = { power: p(5) | ((p(6) & 0x0f) << 8) };
+    if (p(2) !== 0xff) out.cadence = p(2);
+    return out;
+  }
+  return null;
+}
+
+export function fecTargetPower(watts) {
+  const q = Math.round(watts * 4);
+  const msg = [0xa4, 0x09, 0x4f, 0x05, 0x31, 0xff, 0xff, 0xff, 0xff, 0xff, q & 0xff, (q >> 8) & 0xff];
+  msg.push(msg.reduce((a, b) => a ^ b, 0));
+  return new Uint8Array(msg);
+}
+
+// Cycling Power Measurement: flags(16) + instantaneous power(sint16), crank data for cadence.
+export function parseCyclingPower(dv, state) {
+  const flags = dv.getUint16(0, true);
+  const out = { power: dv.getInt16(2, true) };
+  let o = 4;
+  if (flags & 0x01) o += 1;            // pedal power balance
+  if (flags & 0x04) o += 2;            // accumulated torque
+  if (flags & 0x10) o += 6;            // wheel revolution data
+  if (flags & 0x20) {                  // crank revolution data
+    const revs = dv.getUint16(o, true), time = dv.getUint16(o + 2, true);
+    if (state.revs != null && time !== state.time) {
+      const dr = (revs - state.revs + 65536) % 65536, dt = ((time - state.time + 65536) % 65536) / 1024;
+      if (dt > 0 && dr < 10) out.cadence = Math.round(dr / dt * 60);
+    } else if (state.revs != null && Date.now() - state.at > 3000) out.cadence = 0;
+    if (time !== state.time) { state.revs = revs; state.time = time; state.at = Date.now(); }
+  }
+  return out;
+}
 
 // Parse an FTMS "Indoor Bike Data" notification. Exported for tests.
 export function parseIndoorBikeData(dv) {
@@ -44,10 +94,19 @@ class BleDevice extends Emitter {
 
   async pick(options) {
     if (!navigator.bluetooth) throw new Error('Bluetooth findes ikke i denne browser. Brug Chrome på Android.');
+    if (navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability())) {
+      throw new Error('Bluetooth er slået fra på telefonen. Slå det til og prøv igen.');
+    }
     this.device = await navigator.bluetooth.requestDevice(options);
     this.device.addEventListener('gattserverdisconnected', () => this.onDrop());
     this.wanted = true;
-    await this.connect();
+    try { await this.connect(); }
+    catch (e) {
+      this.wanted = false;
+      try { this.device.gatt.disconnect(); } catch { /* already closed */ }
+      this.emit('status', 'off');
+      throw e;
+    }
   }
 
   async connect() {
@@ -78,14 +137,43 @@ class BleDevice extends Emitter {
 }
 
 export class Trainer extends BleDevice {
-  constructor() { super(); this.cp = null; this.target = null; this.queue = Promise.resolve(); this.cpReply = null; }
+  constructor() { super(); this.cp = null; this.fec = null; this.mode = null; this.target = null; this.queue = Promise.resolve(); this.cpReply = null; }
 
-  pick() {
-    return super.pick({ filters: [{ services: [FTMS] }], optionalServices: [FTMS] });
+  // all = true shows every Bluetooth device nearby (fallback if Neo 2 is not found).
+  pick(all = false) {
+    const opts = all
+      ? { acceptAllDevices: true, optionalServices: TRAINER_SERVICES }
+      : {
+        filters: [{ services: [FTMS] }, { services: [FEC] }, { services: [CPS] },
+          { namePrefix: 'Tacx' }, { namePrefix: 'NEO' }, { namePrefix: 'Neo' }],
+        optionalServices: TRAINER_SERVICES,
+      };
+    return super.pick(opts);
   }
 
   async setup(server) {
-    const svc = await server.getPrimaryService(FTMS);
+    const services = await server.getPrimaryServices().catch(() => []);
+    const has = uuid => services.some(x => x.uuid === uuid);
+    const uuid16 = n => BluetoothUUID.getService(n);
+    this.cp = null; this.fec = null;
+    if (has(uuid16(FTMS))) {
+      this.mode = 'ftms';
+      await this.setupFtms(await server.getPrimaryService(FTMS));
+    } else if (has(FEC)) {
+      this.mode = 'fec';
+      await this.setupFec(await server.getPrimaryService(FEC));
+    } else if (has(uuid16(CPS))) {
+      this.mode = 'cps';
+      await this.setupCps(await server.getPrimaryService(CPS));
+      this.emit('warn', 'Forbundet, men enheden kan kun måle watt. Den kan ikke styres.');
+    } else {
+      const names = services.map(x => x.uuid.slice(4, 8)).join(', ') || 'ingen';
+      throw new Error(`Enheden har ingen tjeneste til hometrainer-styring (fandt: ${names}). Har du valgt den rigtige enhed?`);
+    }
+    if (this.target != null) await this.sendTarget(this.target);
+  }
+
+  async setupFtms(svc) {
     const data = await svc.getCharacteristic(BIKE_DATA);
     data.addEventListener('characteristicvaluechanged', e => this.emit('data', parseIndoorBikeData(e.target.value)));
     await data.startNotifications();
@@ -97,10 +185,23 @@ export class Trainer extends BleDevice {
     await this.cp.startNotifications();
     await this.command([0x00]);          // request control
     await this.command([0x07]);          // start / resume
-    if (this.target != null) await this.sendTarget(this.target);
   }
 
-  // Writes one control point command and waits (briefly) for the trainer's answer.
+  async setupFec(svc) {
+    const rx = await svc.getCharacteristic(FEC_RX);
+    rx.addEventListener('characteristicvaluechanged', e => { const d = parseFecMessage(e.target.value); if (d) this.emit('data', d); });
+    await rx.startNotifications();
+    this.fec = await svc.getCharacteristic(FEC_TX);
+  }
+
+  async setupCps(svc) {
+    const ch = await svc.getCharacteristic(CPS_MEASURE);
+    const state = {};
+    ch.addEventListener('characteristicvaluechanged', e => this.emit('data', parseCyclingPower(e.target.value, state)));
+    await ch.startNotifications();
+  }
+
+  // Writes one FTMS control point command and waits (briefly) for the trainer's answer.
   command(bytes) {
     const run = async () => {
       if (!this.cp) return;
@@ -117,7 +218,13 @@ export class Trainer extends BleDevice {
 
   sendTarget(watts) {
     const w = Math.max(0, Math.min(2000, Math.round(watts)));
-    return this.command([0x05, w & 0xff, (w >> 8) & 0xff]);
+    if (this.mode === 'fec') {
+      const run = () => this.fec?.writeValue(fecTargetPower(w));
+      this.queue = this.queue.then(run, run);
+      return this.queue;
+    }
+    if (this.mode === 'ftms') return this.command([0x05, w & 0xff, (w >> 8) & 0xff]);
+    return Promise.resolve();
   }
 
   // ERG: ask the trainer to hold this power.

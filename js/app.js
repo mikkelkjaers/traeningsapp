@@ -113,18 +113,35 @@ function bindDevice(dev, sel) {
       disconnected: 'Forbindelsen røg, prøver igen…', off: 'Ikke forbundet',
     }[s];
     btn.textContent = s === 'off' ? 'Forbind' : 'Afbryd';
+    if (s === 'connected') { $('#dev-error').hidden = true; if (dev.mode) state.textContent += { ftms: ' · styring OK', fec: ' · styring OK (Tacx)', cps: ' · kun måling' }[dev.mode] || ''; }
     if (s === 'disconnected' && ride) toast('Mistede forbindelsen, prøver igen');
   });
 }
 
-async function toggleDevice(dev) {
+async function toggleDevice(dev, all = false) {
   if (dev.connected || dev.wanted) { dev.disconnect(); return; }
-  try { await dev.pick(); }
+  try { await dev.pick(all); }
   catch (e) {
-    if (e.name === 'NotFoundError') return; // user closed the picker
-    toast(e.message || 'Kunne ikke forbinde');
     dev.emit?.('status', 'off');
+    const isTrainer = dev === trainer;
+    let msg;
+    if (e.name === 'NotFoundError') {
+      // The picker was closed without choosing (or nothing was found).
+      if (!isTrainer) return;
+      msg = all ? '' : 'Kunne du ikke se Neo 2 på listen? Træd i pedalerne, så den vågner, og prøv "Vis alle enheder".';
+    } else if (e.name === 'NetworkError' || /GATT|connect/i.test(e.message)) {
+      msg = 'Kunne ikke oprette forbindelse. Er hometraineren forbundet til noget andet (Garmin-ur, Edge, Zwift, Tacx-app)? Afbryd det og prøv igen.';
+    } else if (e.name === 'SecurityError' || e.name === 'NotAllowedError') {
+      msg = 'Chrome har ikke lov til at bruge Bluetooth. Giv Chrome adgang til "Enheder i nærheden" i telefonens indstillinger.';
+    } else {
+      msg = e.message || 'Kunne ikke forbinde';
+    }
+    if (msg) showDevError(isTrainer ? '#dev-trainer' : '#dev-hr', msg + (e.name && e.name !== 'NotFoundError' ? ` (${e.name})` : ''));
   }
+}
+function showDevError(sel, msg) {
+  const el = $('#dev-error');
+  el.textContent = msg; el.hidden = !msg;
 }
 
 function fresh(at) { return Date.now() - at < 5000; }
@@ -500,6 +517,7 @@ document.addEventListener('click', async e => {
   switch (act) {
     case 'connect-trainer': return toggleDevice(trainer);
     case 'connect-hr': return toggleDevice(hrm);
+    case 'connect-trainer-all': if (trainer.connected) trainer.disconnect(); return toggleDevice(trainer, true);
     case 'ftp-': return setFtp(ftp() - 5);
     case 'ftp+': return setFtp(ftp() + 5);
     case 'start-free': return startRide(null, +$('#free-watt').value);

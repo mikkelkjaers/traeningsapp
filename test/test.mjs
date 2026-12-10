@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { parseWorkout, totalSeconds, stepWatts, powerStats } from '../js/workout.js';
 import { buildFit } from '../js/fit.js';
-import { parseIndoorBikeData, parseHeartRate } from '../js/devices.js';
+import { parseIndoorBikeData, parseHeartRate, parseFecMessage, fecTargetPower, parseCyclingPower } from '../js/devices.js';
 
 // Workout parser
 let s = parseWorkout('10m 50%\n5x(3m 110%, 2m 55%), 30s 300w; 8m 50-75%');
@@ -27,6 +27,17 @@ const b = new DataView(new Uint8Array([0x44, 0x00, 0x10, 0x0e, 0xb4, 0x00, 0xfa,
 assert.deepEqual(parseIndoorBikeData(b), { speed: 36, cadence: 90, power: 250 });
 assert.equal(parseHeartRate(new DataView(new Uint8Array([0x00, 142]).buffer)), 142);
 assert.equal(parseHeartRate(new DataView(new Uint8Array([0x01, 0x2c, 0x01]).buffer)), 300);
+
+// Tacx FE-C over BLE
+const fec = (page) => { const m = [0xa4, 0x09, 0x4e, 0x05, ...page]; m.push(m.reduce((a, b) => a ^ b, 0)); return new DataView(new Uint8Array(m).buffer); };
+assert.deepEqual(parseFecMessage(fec([0x19, 1, 92, 0, 0, 0x2c, 0x01, 0])), { power: 300, cadence: 92 });
+assert.deepEqual(parseFecMessage(fec([0x10, 25, 0, 0, 0x10, 0x27, 140, 0])), { speed: 36, hr: 140 });
+assert.deepEqual([...fecTargetPower(250)], [0xa4, 0x09, 0x4f, 0x05, 0x31, 0xff, 0xff, 0xff, 0xff, 0xff, 0xe8, 0x03, 0xa4 ^ 0x09 ^ 0x4f ^ 0x05 ^ 0x31 ^ 0xff ^ 0xe8 ^ 0x03]);
+// Cycling power with crank data: 2 revs in 1.333 s => 90 rpm
+const st = {};
+const cp = (p, revs, t) => new DataView(new Uint8Array([0x20, 0, p & 255, p >> 8, revs & 255, revs >> 8, t & 255, t >> 8]).buffer);
+assert.deepEqual(parseCyclingPower(cp(200, 10, 1024), st), { power: 200 });
+assert.deepEqual(parseCyclingPower(cp(210, 12, 1024 + 1365), st), { power: 210, cadence: 90 });
 
 // FIT file
 const start = Date.UTC(2026, 11, 10, 17, 0, 0);
