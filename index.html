@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>Træning</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="app">
+
+  <!-- TRÆN -->
+  <section class="view" id="v-train">
+    <header class="top"><h1>Træn</h1><span class="sim-badge" hidden>Simulator</span></header>
+
+    <div class="card devices">
+      <div class="dev" id="dev-trainer">
+        <div class="dev-info"><b>Hometrainer</b><span class="dev-state">Ikke forbundet</span></div>
+        <button class="btn" data-act="connect-trainer">Forbind</button>
+      </div>
+      <div class="dev" id="dev-hr">
+        <div class="dev-info"><b>Pulsbælte</b><span class="dev-state">Ikke forbundet</span></div>
+        <button class="btn" data-act="connect-hr">Forbind</button>
+      </div>
+    </div>
+
+    <div class="live">
+      <div class="metric"><span class="val" id="l-power">–</span><span class="lbl">watt</span></div>
+      <div class="metric"><span class="val hr" id="l-hr">–</span><span class="lbl">puls</span></div>
+      <div class="metric"><span class="val" id="l-cad">–</span><span class="lbl">kadence</span></div>
+      <div class="metric"><span class="val" id="l-speed">–</span><span class="lbl">km/t</span></div>
+    </div>
+
+    <div class="card ftp-row">
+      <label for="ftp">Min FTP</label>
+      <div class="stepper">
+        <button class="btn sq" data-act="ftp-" aria-label="FTP ned">−</button>
+        <input id="ftp" type="number" inputmode="numeric" min="50" max="600">
+        <span class="unit">W</span>
+        <button class="btn sq" data-act="ftp+" aria-label="FTP op">+</button>
+      </div>
+    </div>
+
+    <h2>Start et program</h2>
+    <div id="quick-list" class="list"></div>
+
+    <div class="card free">
+      <div><b>Fri kørsel</b><span class="muted">Hold en fast watt, juster undervejs</span></div>
+      <div class="stepper">
+        <input id="free-watt" type="number" inputmode="numeric" value="150" min="30" max="1500">
+        <span class="unit">W</span>
+        <button class="btn primary" data-act="start-free">Start</button>
+      </div>
+    </div>
+
+    <p class="foot"><button class="link" data-act="toggle-sim">Prøv med simulator (uden hometrainer)</button></p>
+  </section>
+
+  <!-- PROGRAMMER -->
+  <section class="view" id="v-workouts" hidden>
+    <header class="top"><h1>Programmer</h1><button class="btn primary" data-act="new-workout">+ Nyt</button></header>
+    <div id="workout-list" class="list"></div>
+  </section>
+
+  <!-- EDITOR -->
+  <section class="view" id="v-editor" hidden>
+    <header class="top"><button class="btn ghost" data-act="back-workouts">‹ Tilbage</button><h1>Program</h1></header>
+    <input id="ed-name" class="name-input" placeholder="Navn, fx Sweet spot 3x10" maxlength="60">
+    <canvas id="ed-chart" class="profile big"></canvas>
+    <div class="ed-meta"><span id="ed-total">0:00</span><span id="ed-error" class="error"></span></div>
+    <textarea id="ed-text" rows="7" spellcheck="false" autocapitalize="off" autocomplete="off"
+      placeholder="10m 50%&#10;5x(3m 110%, 2m 55%)&#10;5m 150w"></textarea>
+    <div class="chips" id="ed-chips">
+      <button class="chip" data-ins="10m 50-65%">Opvarmning</button>
+      <button class="chip" data-ins="5m 55%">5m 55%</button>
+      <button class="chip" data-ins="10m 90%">10m 90%</button>
+      <button class="chip" data-ins="4x(4m 110%, 3m 50%)">4×4 min</button>
+      <button class="chip" data-ins="6x(30s 150%, 30s 50%)">30/30</button>
+      <button class="chip" data-ins="10m 200w">10m 200 W</button>
+      <button class="chip" data-ins="5m 60-40%">Nedkøling</button>
+    </div>
+    <details class="help">
+      <summary>Sådan skriver du et program</summary>
+      <p>Ét trin pr. linje: <b>tid</b> og <b>watt</b> eller <b>% af FTP</b>.</p>
+      <ul>
+        <li><code>10m 55%</code> 10 minutter ved 55% af FTP</li>
+        <li><code>30s 300w</code> 30 sekunder ved 300 watt</li>
+        <li><code>1m30s 120%</code> eller <code>1:30 120%</code></li>
+        <li><code>8m 50-75%</code> stigning fra 50% til 75%</li>
+        <li><code>5x(3m 110%, 2m 55%)</code> gentag 5 gange</li>
+      </ul>
+    </details>
+    <div class="ed-actions">
+      <button class="btn danger" data-act="delete-workout">Slet</button>
+      <button class="btn" data-act="save-workout">Gem</button>
+      <button class="btn primary" data-act="save-start">Gem og kør</button>
+    </div>
+  </section>
+
+  <!-- HISTORIK -->
+  <section class="view" id="v-history" hidden>
+    <header class="top"><h1>Historik</h1></header>
+    <div id="ride-list" class="list"></div>
+  </section>
+
+  <!-- KØR -->
+  <section class="view run" id="v-run" hidden>
+    <div class="run-head">
+      <span id="r-step">Trin 1/1</span>
+      <span id="r-total">0:00</span>
+    </div>
+    <div class="run-time"><span id="r-left">0:00</span><span class="lbl" id="r-left-lbl">tilbage af trinnet</span></div>
+    <div class="run-target">
+      <span class="lbl">Mål</span><span id="r-target">0</span><span class="unit">W</span>
+      <span id="r-offset" class="offset"></span>
+    </div>
+    <div class="run-metrics">
+      <div class="metric"><span class="val" id="r-power">–</span><span class="lbl">watt</span></div>
+      <div class="metric"><span class="val hr" id="r-hr">–</span><span class="lbl">puls</span></div>
+      <div class="metric"><span class="val" id="r-cad">–</span><span class="lbl">kadence</span></div>
+    </div>
+    <canvas id="r-chart" class="profile run-chart"></canvas>
+    <div class="run-next" id="r-next"></div>
+    <div class="run-banner" id="r-banner" hidden></div>
+    <div class="run-ctrl">
+      <button class="btn big" data-act="minus">−10</button>
+      <button class="btn big primary" data-act="pause" id="r-pause">Pause</button>
+      <button class="btn big" data-act="plus">+10</button>
+      <button class="btn" data-act="skip" id="r-skip">Spring trin over</button>
+      <button class="btn danger" data-act="stop">Stop</button>
+    </div>
+  </section>
+
+  <!-- OPSUMMERING -->
+  <section class="view" id="v-summary" hidden>
+    <header class="top"><button class="btn ghost" data-act="back-history">‹ Historik</button><h1 id="s-title">Træning</h1></header>
+    <p class="muted" id="s-date"></p>
+    <canvas id="s-chart" class="profile big"></canvas>
+    <div class="stats" id="s-stats"></div>
+    <div class="ed-actions">
+      <button class="btn" data-act="download-fit">Gem FIT-fil</button>
+      <button class="btn primary" data-act="share-fit" id="s-share">Del FIT-fil</button>
+    </div>
+    <details class="help" open>
+      <summary>Sådan kommer turen på Garmin Connect</summary>
+      <ol>
+        <li>Tryk <b>Gem FIT-fil</b>. Filen lander i Downloads.</li>
+        <li>Åbn <a href="https://connect.garmin.com/modern/import-data" target="_blank" rel="noopener">connect.garmin.com/modern/import-data</a> i Chrome (log ind).</li>
+        <li>Vælg filen og tryk Importér. Turen vises derefter også i Garmin Connect-appen.</li>
+      </ol>
+    </details>
+    <button class="btn danger wide" data-act="delete-ride">Slet turen</button>
+  </section>
+
+</main>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="train" class="on">Træn</button>
+  <button data-tab="workouts">Programmer</button>
+  <button data-tab="history">Historik</button>
+</nav>
+
+<dialog id="dlg"><form method="dialog">
+  <p id="dlg-text"></p>
+  <div class="dlg-btns"><button value="no" class="btn">Annuller</button><button value="yes" class="btn primary" id="dlg-yes">OK</button></div>
+</form></dialog>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
